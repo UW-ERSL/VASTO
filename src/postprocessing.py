@@ -596,6 +596,93 @@ def geometry_errors(gamma_rec, gamma_true, dens_filter, threshold_filter_fn: Cal
                 mat_frac_rec=mf_out, mat_frac_true=mf_true)
 
 
+def non_discreteness(mat_frac) -> float:
+    """Measure of non-discreteness eps_nd = 4/N sum g (1 - g) of a projected design (paper Eq. 21):
+    0 for a binary design, 1 when every element is 0.5."""
+    g = np.asarray(mat_frac, dtype=float).reshape(-1)
+    return float(4.0 * np.mean(g * (1.0 - g)))
+
+
+def sinogram_error(sino_pred, data, loss_angle_idx) -> float:
+    """Sinogram error eps_g (paper Eq. 22): relative L2 misfit over all frames, detector bins and loss angles.
+
+    Args:
+      sino_pred: Predicted sinograms (frames, n_det, loss angles), as returned by the objective.
+      data: Measured sinograms (frames, n_det, all angles).
+      loss_angle_idx: The angles of `data` used in the loss, in the order of `sino_pred`.
+    """
+    d = np.asarray(data)[:, :, np.asarray(loss_angle_idx)]
+    return float(np.linalg.norm(np.asarray(sino_pred) - d) / np.linalg.norm(d))
+
+
+def velocity_error_ref(press_vel_rec, mesh, ref_file: str, fluid_mask, grid: Tuple[int, int]) -> float:
+    """Velocity error eps_u (paper Eq. 20) against the data-generating flow of a finer mesh.
+
+    The reference (ref_file: node_xy, u, v on an n x n mesh of the unit square) is averaged over the four nodes of each fine
+    element, then over the fine elements overlapping each element of the reconstruction mesh, weighted by the overlap area
+    (a 2 x 2 block mean for 160 -> 80). The error is the relative L2 norm over fluid_mask (the true lumen).
+
+    Args:
+      press_vel_rec: Reconstructed (p, u, v) dof vector.
+      mesh: The reconstruction fluid mesh.
+      ref_file: .npz of the reference flow.
+      fluid_mask: Boolean array of (num_elems,), True inside the true lumen.
+      grid: (nely, nelx) of the reconstruction mesh.
+    """
+    r = np.load(ref_file)
+    xy = np.asarray(r["node_xy"], dtype=float)
+    n = int(round(np.sqrt(len(xy)))) - 1
+    assert (n + 1) ** 2 == len(xy) and np.allclose([xy.min(), xy.max()], [0.0, 1.0]), "reference must be a square grid on [0, 1]^2"
+    ij = np.rint(xy * n).astype(int)
+
+    def elem(f):  # fine-element mean of the four nodal values, rows = y
+        g = np.full((n + 1, n + 1), np.nan); g[ij[:, 1], ij[:, 0]] = f
+        return 0.25 * (g[:-1, :-1] + g[:-1, 1:] + g[1:, :-1] + g[1:, 1:])
+
+    def overlap(nc):  # (nc, n): overlap length of coarse and fine intervals, rows normalised to 1
+        e_c, e_f = np.arange(nc + 1) / nc, np.arange(n + 1) / n
+        return nc * np.clip(np.minimum(e_c[1:, None], e_f[None, 1:]) - np.maximum(e_c[:-1, None], e_f[None, :-1]), 0, None)
+
+    Wy, Wx = overlap(grid[0]), overlap(grid[1])
+    u_ref = (Wy @ elem(r["u"]) @ Wx.T).reshape(-1)
+    v_ref = (Wy @ elem(r["v"]) @ Wx.T).reshape(-1)
+    ur, vr = elem_velocity(press_vel_rec, mesh)
+    m = np.asarray(fluid_mask).reshape(-1).astype(bool)
+    return float(np.sqrt(((ur - u_ref)[m] ** 2 + (vr - v_ref)[m] ** 2).sum() / (u_ref[m] ** 2 + v_ref[m] ** 2).sum()))
+
+
+def stop_rule_met(J, projected, k: int, cont_end_iter: int, window: int = 10,
+                  flip_tol: float = 1e-3, rel_tol: float = 1e-2, thr: float = 0.5):
+    """Stopping rule of paper Sec. 3.7, at the 1-based iteration k (row k - 1 of J and projected).
+
+    Both must hold between iterations k - window and k, checked only once k - window is past the continuation
+    (k >= cont_end_iter + 1 + window): the fraction of elements whose fluid/solid state (projected <= thr) differs is
+    below flip_tol, and the relative change of the unscaled J is below rel_tol.
+
+    Returns: (met, flip, rel); flip and rel are None before the first check.
+    """
+    if k < cont_end_iter + 1 + window or k > len(J):
+        return False, None, None
+    flip = float(np.mean((np.asarray(projected[k - 1]) <= thr) != (np.asarray(projected[k - 1 - window]) <= thr)))
+    rel = float(abs(J[k - 1] - J[k - 1 - window]) / abs(J[k - 1 - window]))
+    return (flip < flip_tol and rel < rel_tol), flip, rel
+
+
+def stop_rule(J, projected, cont_end_iter: int, t_iter=None, **kw) -> Dict:
+    """First iteration at which `stop_rule_met` holds, from a run's history (J, t_iter) and designs (projected).
+
+    Returns: dict with stop_iter (None if the rule never holds), the iterations run, and, if t_iter is given, the share
+    of the objective-and-gradient time spent after the stop (the 'time saved' of the paper).
+    """
+    J = np.asarray(J, dtype=float)
+    k_stop = next((k for k in range(1, len(J) + 1) if stop_rule_met(J, projected, k, cont_end_iter, **kw)[0]), None)
+    out = dict(stop_iter=k_stop, iterations=int(len(J)), cont_end_iter=int(cont_end_iter))
+    if t_iter is not None and k_stop is not None:
+        t = np.asarray(t_iter, dtype=float)
+        out["time_saved"] = float(t[k_stop:].sum() / t.sum())
+    return out
+
+
 # ---------------------------------------------------------------------------
 # flow error metrics
 # ---------------------------------------------------------------------------

@@ -92,6 +92,7 @@ def optimize_design(
   design_cmap=None,
   out_tag: str = "",
   num_time_steps: int | None = None,
+  stop_rule: bool = False,
 ):
   """MMA loop with the continuation, refreshed J scaling, a per-iteration log (run_dir/iter_log.txt) and the run-output
   files (history.npz, designs.npz). The loop runs until MMA's convergence flag is set (src/mma.update_mma): at
@@ -112,6 +113,8 @@ def optimize_design(
     design_cmap: colour map of the snapshots.
     out_tag: written to the log header only.
     num_time_steps: passed to the cost report.
+    stop_rule: also end the run at the stopping rule of paper Sec. 3.7 (src/postprocessing.stop_rule_met). Off by
+      default: the paper reports iteration max_iter and finds the rule's iteration afterwards (postprocessing.stop_rule).
 
   Returns:
     (mma_state, history).
@@ -140,7 +143,7 @@ def optimize_design(
   log = open(run_dir / "iter_log.txt", "a")
   timer = _post.EpochTimer()
   DES_RAW, DES_FILT, DES_PROJ = [], [], []
-  t_start = _time.time(); J_scale = None; J_prev = None
+  t_start = _time.time(); J_scale = None; J_prev = None; stopped_by_rule = False
   while not mma_state.is_converged:
     e = int(mma_state.epoch)                        # 0-based epoch of this evaluation
     q_alpha_e, beta_e, q_D_e = continuation(e)
@@ -193,7 +196,12 @@ def optimize_design(
       ax.set_title(f"it {it}")
       fig.savefig(run_dir / "outputs" / f"design_it{it:04d}.png", dpi=150, bbox_inches="tight"); plt.close(fig)
 
-  stop_reason = f"max_iter {max_iter}" if it >= max_iter else f"converged (kkt_tol {kkt_tol:g} / step_tol {step_tol:g})"
+    if stop_rule and _post.stop_rule_met(history["obj"], DES_PROJ, it, cont_end_iter)[0]:
+      stopped_by_rule = True
+      break
+
+  stop_reason = ("stopping rule (Sec. 3.7)" if stopped_by_rule else
+                 f"max_iter {max_iter}" if it >= max_iter else f"converged (kkt_tol {kkt_tol:g} / step_tol {step_tol:g})")
   history["stop_reason"] = stop_reason; history["iterations"] = it; history["cont_end_iter"] = cont_end_iter
   # ---- run-output standard: designs.npz and history.npz (row k = iteration k + 1) ----
   np.savez_compressed(run_dir / "designs.npz", raw=np.array(DES_RAW), filtered=np.array(DES_FILT), projected=np.array(DES_PROJ),

@@ -23,6 +23,7 @@ CASES = {
         outlets=[7], other_walls=[5, 6, 8, 9],     # walls not on x = 0 (x = 0 walls are derived from the inlets)
         design="bifurcation_gt_design_sq{n}.npy",
         gt="bifurcation_gt_sngrm_160_dt1280_chord4.npy",
+        ref_flow="bifurcation_gt_flow_160.npz",          # data-generating flow (160 mesh): the reference of eps_u
         **_PROTOCOL),
     "stenosis": dict(
         brep="./brep/artery_no_ext_stenosis.json",
@@ -30,6 +31,7 @@ CASES = {
         outlets=[5], other_walls=[3, 4, 6, 7],
         design="stenosis_gt_design_sq{n}.npy",
         gt="stenosis_gt_sngrm_160_dt1280_chord4.npy",
+        ref_flow="stenosis_gt_flow_160.npz",          # data-generating flow (160 mesh): the reference of eps_u
         **_PROTOCOL),
     "carotid": dict(
         brep="./brep/artery_no_ext_carotid.json",
@@ -37,6 +39,7 @@ CASES = {
         outlets=[5, 7], other_walls=[3, 4, 6, 8, 9],
         design="carotid_gt_design_sq{n}.npy",   # iso-contour snapped to the brep at the inlet top and upper-outlet bottom
         gt="carotid_gt_sngrm_160_dt1280_chord4.npy",
+        ref_flow="carotid_gt_flow_160.npz",          # data-generating flow (160 mesh): the reference of eps_u
         **_PROTOCOL),
 }
 
